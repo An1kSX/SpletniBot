@@ -1,6 +1,5 @@
 services:
   db:
-    container_name: postgres
     restart: unless-stopped
     image: postgres:18
     shm_size: 128mb
@@ -11,29 +10,30 @@ services:
     volumes:
       - pg_data:/var/lib/postgresql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
       interval: 5s
       timeout: 5s
       retries: 10
 
   pgadmin:
-    container_name: pgadmin
+    profiles: ["tools"]
     restart: unless-stopped
     image: dpage/pgadmin4
     environment:
       PGADMIN_DEFAULT_EMAIL: ${PGADMIN_DEFAULT_EMAIL}
       PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_DEFAULT_PASSWORD}
     ports:
-      - "8080:80"
+      - "127.0.0.1:8080:80"
     volumes:
       - pgadmin-data:/var/lib/pgadmin
     depends_on:
-      - db
-      
+      db:
+        condition: service_healthy
+
   redis:
-    container_name: redis
     restart: unless-stopped
-    image: redis:8.6-alpine
+    image: redis:8-alpine
+    command: ["redis-server", "--appendonly", "yes"]
     volumes:
       - redis_data:/data
     healthcheck:
@@ -43,14 +43,15 @@ services:
       retries: 10
 
   bot:
-    container_name: bot
     restart: unless-stopped
     build: .
     env_file:
       - .env
     depends_on:
-      - redis
-      - db
+      redis:
+        condition: service_healthy
+      db:
+        condition: service_healthy
 
 volumes:
   pg_data:

@@ -1,0 +1,85 @@
+import logging
+
+from aiogram import Bot, F, Router
+from aiogram.exceptions import TelegramAPIError
+from aiogram.filters import StateFilter
+from aiogram.fsm.context import FSMContext
+from aiogram.types import CallbackQuery, Message
+
+from app.core import Settings
+from app.features.accounts import Account, AccountService, main_keyboard
+from app.features.posts import CATEGORIES, PostCategory, PostDraft
+
+from .schemas import MediaDecision
+from .service import ModerationService
+
+private_router = Router(name="media_submissions")
+group_router = Router(name="media_moderation")
+logger = logging.getLogger(__name__)
+
+
+@private_router.message(StateFilter(None, PostDraft), F.photo | F.video | F.animation)
+async def submit_media(
+	message: Message,
+	state: FSMContext,
+	bot: Bot,
+	account: Account,
+	settings: Settings,
+	moderation: ModerationService,
+	media_album: list[Message] | None = None,
+) -> None:
+	category = CATEGORIES.get(await state.get_state(), PostCategory.GOSSIP)
+
+	try:
+		error = await moderation.submit(bot, message, account, category, media_album)
+	except TelegramAPIError:
+		logger.exception("Could not queue media from Telegram user %s", account.id)
+		error = "Не удалось отправить медиа на проверку. Попробуйте позже"
+
+	if error is None:
+		return
+	if error:
+		await message.answer(error)
+		return
+
+	await state.clear()
+	await message.answer(
+		"Медиа отправлено на проверку", reply_markup=main_keyboard(account.role, settings.telegram_premium_emoji)
+	)
+
+
+@group_router.callback_query(MediaDecision.filter())
+async def moderate_media(
+	callback: CallbackQuery,
+	callback_data: MediaDecision,
+	bot: Bot,
+	settings: Settings,
+	accounts: AccountService,
+	moderation: ModerationService,
+) -> None:
+	message = callback.message
+	if (
+		not isinstance(message, Message)
+		or message.chat.id != settings.admin_group_id
+		or not await accounts.can_moderate(callback.from_user.id)
+	):
+		await callback.answer("Доступ к модерации закрыт", show_alert=True)
+		return
+
+	try:
+		preview_ids, error = await moderation.resolve(bot, message.message_id, callback_data)
+	except TelegramAPIError:
+		logger.exception("Could not publish media submission %s", callback_data.submission_id)
+		await callback.answer("Не удалось опубликовать медиа. Попробуйте ещё раз", show_alert=True)
+		return
+
+	if error:
+		await callback.answer(error, show_alert=True)
+		return
+
+	await callback.answer("Опубликовано" if callback_data.approve else "Отклонено")
+
+	try:
+		await bot.delete_messages(message.chat.id, preview_ids)
+	except TelegramAPIError:
+		logger.exception("Could not remove media preview %s", message.message_id)

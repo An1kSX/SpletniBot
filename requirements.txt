@@ -1,6 +1,5 @@
-aiogram
-pydantic
-pydantic_settings
-uvloop
-asyncpg
-redis
+aiogram>=3.31,<4
+asyncpg>=0.31,<1
+pydantic>=2.9,<3
+pydantic-settings>=2.5,<3
+redis>=6.4,<9
