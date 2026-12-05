@@ -5,10 +5,12 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
+from asyncpg import PostgresError
 
 from app.core import Settings
 from app.features.accounts import Account, AccountService, main_keyboard
-from app.features.posts import CATEGORIES, PostCategory, PostDraft
+from app.features.admin import AdminRepository
+from app.features.posts import CATEGORIES, PostAction, PostCategory, PostDraft
 
 from .schemas import MediaDecision
 from .service import ModerationService
@@ -68,9 +70,9 @@ async def moderate_media(
 
 	try:
 		preview_ids, error = await moderation.resolve(bot, message.message_id, callback_data)
-	except TelegramAPIError:
-		logger.exception("Could not publish media submission %s", callback_data.submission_id)
-		await callback.answer("Не удалось опубликовать медиа. Попробуйте ещё раз", show_alert=True)
+	except (TelegramAPIError, PostgresError):
+		logger.exception("Could not resolve media submission %s", callback_data.submission_id)
+		await callback.answer("Не удалось обработать медиа. Попробуйте ещё раз", show_alert=True)
 		return
 
 	if error:
@@ -78,8 +80,49 @@ async def moderate_media(
 		return
 
 	await callback.answer("Опубликовано" if callback_data.approve else "Отклонено")
+	if not preview_ids:
+		return
 
 	try:
 		await bot.delete_messages(message.chat.id, preview_ids)
 	except TelegramAPIError:
 		logger.exception("Could not remove media preview %s", message.message_id)
+
+
+@group_router.callback_query(PostAction.filter())
+async def moderate_publication(
+	callback: CallbackQuery,
+	callback_data: PostAction,
+	bot: Bot,
+	settings: Settings,
+	accounts: AccountService,
+	admin: AdminRepository,
+	moderation: ModerationService,
+) -> None:
+	message = callback.message
+	if (
+		not isinstance(message, Message)
+		or message.chat.id != settings.admin_group_id
+		or not await accounts.can_moderate(callback.from_user.id)
+	):
+		await callback.answer("Доступ к модерации закрыт", show_alert=True)
+		return
+
+	try:
+		error = await moderation.remove_publication(
+			bot, message.chat.id, message.message_id, admin, ban=callback_data.ban
+		)
+	except (TelegramAPIError, PostgresError):
+		logger.exception("Could not remove publication linked to moderation message %s", message.message_id)
+		await callback.answer("Не удалось удалить публикацию. Попробуйте ещё раз", show_alert=True)
+		return
+
+	if error:
+		await callback.answer(error, show_alert=True)
+		return
+
+	await callback.answer("Публикация удалена, автор заблокирован" if callback_data.ban else "Публикация удалена")
+	try:
+		await moderation.refresh_keyboard(bot, message.chat.id, message.message_id)
+	except (TelegramAPIError, PostgresError):
+		logger.exception("Could not update publication controls for moderation message %s", message.message_id)

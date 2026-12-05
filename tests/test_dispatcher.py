@@ -6,15 +6,15 @@ from unittest.mock import AsyncMock
 from aiogram import Bot
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.fsm.storage.redis import RedisStorage
-from aiogram.methods import DeleteMessage, DeleteMessages, EditMessageText, GetChatMember, SendMessage
-from aiogram.types import CallbackQuery, Chat, ChatMemberMember, Message, PhotoSize, Update, User
+from aiogram.methods import CopyMessage, DeleteMessage, DeleteMessages, EditMessageText, GetChatMember, SendMessage
+from aiogram.types import Audio, CallbackQuery, Chat, ChatMemberMember, Message, MessageId, PhotoSize, Update, User
 from fakeredis.aioredis import FakeRedis
 
 from app.core import Settings
 from app.features.accounts import Account, AccountRepository, AccountService, Role
-from app.features.admin import BroadcastService
+from app.features.admin import AdminRepository, BroadcastService
 from app.features.moderation import ModerationService
-from app.features.posts import PostCategory, PostLimits, PostRepository, PostService
+from app.features.posts import PostAction, PostCategory, PostLimits, PostRepository, PostService
 from app.features.reports import ReportRepository, ReportService
 from app.features.reports.schemas import PostLink, ReportCard, ReportDecision, ReportReason, ReportStatus
 from app.main import create_dispatcher
@@ -25,6 +25,7 @@ class TelegramSession(AiohttpSession):
 		super().__init__()
 		self.user = user
 		self.messages = []
+		self.copies = []
 		self.deleted = []
 		self.edited = []
 
@@ -33,6 +34,15 @@ class TelegramSession(AiohttpSession):
 			return ChatMemberMember(user=self.user)
 		if isinstance(method, SendMessage):
 			self.messages.append(method)
+			return Message(
+				message_id=len(self.messages),
+				date=datetime.now(UTC),
+				chat=Chat(id=method.chat_id, type="private"),
+				text=method.text,
+			)
+		if isinstance(method, CopyMessage):
+			self.copies.append(method)
+			return MessageId(message_id=100 + len(self.copies))
 		if isinstance(method, DeleteMessage):
 			self.deleted.append((method.chat_id, method.message_id))
 		if isinstance(method, DeleteMessages):
@@ -60,11 +70,13 @@ def test_dispatcher_routes_publication_and_admin_workflows():
 		accounts.working.return_value = True
 		post_repo = AsyncMock(spec=PostRepository)
 		post_repo.next_number.return_value = 9
+		admin = AsyncMock(spec=AdminRepository)
 		broadcast = AsyncMock(spec=BroadcastService)
 		broadcast.announce.return_value = (2, 0)
 		moderation = AsyncMock(spec=ModerationService)
 		moderation.submit.return_value = ""
-		moderation.resolve.return_value = ([201, 202, 203], "")
+		moderation.resolve.return_value = ([], "")
+		moderation.remove_publication.return_value = ""
 		report_repository = AsyncMock(spec=ReportRepository)
 		reports = AsyncMock(spec=ReportService)
 		reports.repository = report_repository
@@ -81,6 +93,7 @@ def test_dispatcher_routes_publication_and_admin_workflows():
 			dispatcher["posts"] = PostService(settings, post_repo, PostLimits(redis, bot.id))
 			dispatcher["settings"] = settings
 			dispatcher["broadcast"] = broadcast
+			dispatcher["admin"] = admin
 			dispatcher["moderation"] = moderation
 			dispatcher["reports"] = reports
 
@@ -114,11 +127,27 @@ def test_dispatcher_routes_publication_and_admin_workflows():
 			assert cancel.style == "danger"
 			assert cancel.icon_custom_emoji_id == "5465665476971471368"
 			await dispatcher.feed_update(bot, Update(update_id=5, message=message(5, "Сообщение")))
-			channel_posts = [item.text for item in session.messages if item.chat_id == settings.spletni_channel_id]
-			assert channel_posts == ["Сообщение\n\n#Признание\n💌№9💌"]
-			admin_copy = next(item for item in session.messages if item.chat_id == settings.admin_group_id)
+			channel_id, channel_post = next(
+				(message_id, item)
+				for message_id, item in enumerate(session.messages, start=1)
+				if item.chat_id == settings.spletni_channel_id
+			)
+			assert channel_post.text == "Сообщение\n\n#Признание\n💌№9💌"
+			assert channel_post.reply_markup is None
+			preview_id, admin_copy = next(
+				(message_id, item)
+				for message_id, item in enumerate(session.messages, start=1)
+				if item.chat_id == settings.admin_group_id
+			)
 			assert admin_copy.text.endswith("ID: 42")
 			assert admin_copy.entities[-1].type == "code"
+			link, actions = admin_copy.reply_markup.inline_keyboard
+			assert link[0].url == f"{settings.reply_url}{channel_id}"
+			assert [button.icon_custom_emoji_id for button in actions] == ["5472248313216510573", "5472395523220579747"]
+			assert [PostAction.unpack(button.callback_data).ban for button in actions] == [False, True]
+			post_repo.link_publication.assert_awaited_once_with(
+				settings.admin_group_id, preview_id, user.id, settings.spletni_channel_id, [channel_id]
+			)
 			assert session.messages[-1].text == "Ваше признание опубликовано"
 
 			await dispatcher.feed_update(bot, Update(update_id=6, message=message(6, "/update")))
@@ -184,6 +213,11 @@ def test_dispatcher_routes_publication_and_admin_workflows():
 			)
 			await dispatcher.feed_update(bot, Update(update_id=20, callback_query=callback))
 			moderation.resolve.assert_awaited_once()
+			assert session.deleted == [(discussion.id, 9)]
+
+			moderation.resolve.return_value = ([201, 202, 203], "")
+			reject = callback.model_copy(update={"id": "reject", "data": "media:43:0"})
+			await dispatcher.feed_update(bot, Update(update_id=28, callback_query=reject))
 			assert session.deleted[-3:] == [(settings.admin_group_id, message_id) for message_id in (201, 202, 203)]
 
 			accounts.get.return_value = replace(account, accepted_rules=True)
@@ -224,5 +258,39 @@ def test_dispatcher_routes_publication_and_admin_workflows():
 			assert "Подтверждена" in session.edited[-1].text
 			assert session.edited[-1].reply_markup.inline_keyboard[0][0].url == post.url
 			assert len(session.edited[-1].reply_markup.inline_keyboard) == 1
+
+			action = decision.model_copy(
+				update={
+					"message": control.model_copy(update={"message_id": preview_id}),
+					"data": actions[0].callback_data,
+				}
+			)
+			accounts.get.return_value = replace(account, accepted_rules=True)
+			await dispatcher.feed_update(bot, Update(update_id=29, callback_query=action))
+			moderation.remove_publication.assert_not_awaited()
+
+			accounts.get.return_value = replace(account, accepted_rules=True, role=Role.ADMIN)
+			await dispatcher.feed_update(bot, Update(update_id=30, callback_query=action))
+			moderation.remove_publication.assert_awaited_once_with(
+				bot, settings.admin_group_id, preview_id, admin, ban=False
+			)
+
+			audio = Message(
+				message_id=31,
+				date=datetime.now(UTC),
+				chat=chat,
+				from_user=user,
+				caption="Подпись",
+				audio=Audio(file_id="audio", file_unique_id="unique", duration=2),
+			)
+			await dispatcher.feed_update(bot, Update(update_id=31, message=audio))
+			public_audio, audio_copy = session.copies
+			assert public_audio.chat_id == settings.spletni_channel_id
+			assert audio_copy.chat_id == settings.admin_group_id
+			assert audio_copy.caption == "Подпись\n\nID: 42"
+			assert audio_copy.reply_markup.inline_keyboard[0][0].url == f"{settings.reply_url}101"
+			post_repo.link_publication.assert_awaited_with(
+				settings.admin_group_id, 102, user.id, settings.spletni_channel_id, [101]
+			)
 
 	asyncio.run(scenario())

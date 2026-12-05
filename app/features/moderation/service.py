@@ -1,12 +1,22 @@
 import logging
 
 from aiogram import Bot
-from aiogram.exceptions import TelegramAPIError
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.types import InputMediaPhoto, InputMediaVideo, Message, MessageEntity, ReplyParameters
+from asyncpg import Connection, Record
 from pydantic import TypeAdapter
 
 from app.features.accounts import Account, AccountRepository
-from app.features.posts import AlbumMedia, PostCategory, PostService, extract_reply, utf16_length, with_sender_id
+from app.features.admin import AdminRepository
+from app.features.posts import (
+	AlbumMedia,
+	PostCategory,
+	PostService,
+	extract_reply,
+	publication_keyboard,
+	utf16_length,
+	with_sender_id,
+)
 
 from .keyboard import moderation_keyboard
 from .repository import ModerationRepository
@@ -120,36 +130,109 @@ class ModerationService:
 		return ""
 
 	async def resolve(self, bot: Bot, preview_id: int, decision: MediaDecision) -> tuple[list[int], str]:
-		async with self.repository.pool.acquire() as connection, connection.transaction():
-			row = await self.repository.lock(connection, decision.submission_id, preview_id)
-			if row is None or row["status"] != "pending":
-				return [], "Медиа уже обработано"
+		settings = self.posts.settings
+		published_ids = []
 
-			if decision.approve:
-				account = await self.accounts.get(row["author_id"], connection)
-				if account is None or account.is_banned:
-					return [], "Публикация недоступна. Отклоните медиа или снимите блокировку"
+		try:
+			async with self.repository.pool.acquire() as connection, connection.transaction():
+				row = await self.repository.lock(connection, decision.submission_id, preview_id)
+				if row is None or row["status"] == "rejected":
+					return [], "Медиа уже обработано"
 
-				entities = ENTITIES.validate_json(row["caption_entities"])
-				category = PostCategory(row["category"])
-				album = ALBUM_MEDIA.validate_json(row["media_album"])
-				if album:
-					await self.posts.publish_album(
-						bot, account, album, row["caption"], entities, category, row["reply_message_id"], connection
-					)
-				else:
-					await self.posts.publish_media(
-						bot,
-						account,
-						self.posts.settings.admin_group_id,
+				if not decision.approve:
+					if row["status"] != "pending":
+						return [], "Медиа уже обработано"
+					await self.repository.resolve(connection, decision.submission_id, False)
+					return [*row["moderation_album_ids"], preview_id], ""
+
+				if row["status"] == "pending":
+					account = await self.accounts.get(row["author_id"], connection)
+					if account is None or account.is_banned:
+						return [], "Публикация недоступна. Отклоните медиа или снимите блокировку"
+
+					published_ids = await self.publish(bot, account, preview_id, row, connection)
+					await self.posts.repository.link_publication(
+						settings.admin_group_id,
 						preview_id,
-						row["caption"],
-						entities,
-						category,
-						row["reply_message_id"],
+						account.id,
+						settings.spletni_channel_id,
+						published_ids,
 						connection,
 					)
+					await self.repository.resolve(connection, decision.submission_id, True)
+		except Exception:
+			if published_ids:
+				await self.posts.discard_messages(bot, settings.spletni_channel_id, published_ids)
+			raise
 
-			await self.repository.resolve(connection, decision.submission_id, decision.approve)
+		try:
+			if not await self.refresh_keyboard(bot, settings.admin_group_id, preview_id):
+				return [], "Медиа уже обработано"
+		except TelegramAPIError:
+			logger.exception("Could not add publication controls to media preview %s", preview_id)
+			return [], "Медиа опубликовано. Нажмите «Опубликовать» ещё раз, чтобы обновить кнопки"
 
-		return [*row["moderation_album_ids"], preview_id], ""
+		return [], ""
+
+	async def publish(
+		self, bot: Bot, account: Account, preview_id: int, submission: Record, connection: Connection
+	) -> list[int]:
+		entities = ENTITIES.validate_json(submission["caption_entities"])
+		category = PostCategory(submission["category"])
+		album = ALBUM_MEDIA.validate_json(submission["media_album"])
+		caption = submission["caption"]
+		reply_id = submission["reply_message_id"]
+		if album:
+			return await self.posts.publish_album(
+				bot, account, album, caption, entities, category, reply_id, connection
+			)
+
+		message_id = await self.posts.publish_media(
+			bot,
+			account,
+			self.posts.settings.admin_group_id,
+			preview_id,
+			caption,
+			entities,
+			category,
+			reply_id,
+			connection,
+		)
+		return [message_id]
+
+	async def remove_publication(
+		self, bot: Bot, chat_id: int, preview_id: int, admin: AdminRepository, *, ban: bool
+	) -> str:
+		repository = self.posts.repository
+		async with repository.pool.acquire() as connection, connection.transaction():
+			post = await repository.lock_publication(connection, chat_id, preview_id)
+			if post is None:
+				return "Связь с публикацией не найдена"
+
+			if ban:
+				if post.author_id in self.posts.settings.superadmin_ids or not await admin.ban(
+					post.author_id, connection, allow_existing=True
+				):
+					return "Администратора нельзя заблокировать"
+
+			if not post.is_deleted:
+				await bot.delete_messages(post.channel_id, post.channel_message_ids)
+				await repository.mark_deleted(connection, chat_id, preview_id)
+
+		return ""
+
+	async def refresh_keyboard(self, bot: Bot, chat_id: int, preview_id: int) -> bool:
+		repository = self.posts.repository
+		async with repository.pool.acquire() as connection, connection.transaction():
+			post = await repository.lock_publication(connection, chat_id, preview_id)
+			if post is None:
+				return False
+
+			keyboard = publication_keyboard(post.url, self.posts.settings.telegram_premium_emoji)
+			try:
+				await bot.edit_message_reply_markup(chat_id=chat_id, message_id=preview_id, reply_markup=keyboard)
+			except TelegramBadRequest as error:
+				if not error.message.startswith("Bad Request: message is not modified"):
+					raise
+
+		return True

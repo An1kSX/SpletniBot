@@ -12,7 +12,7 @@ MAIN_MENU = Button("В главное меню🔙")
 NEXT = Button("Следующая страница➡️", "primary")
 PREVIOUS = Button("Предыдущая страница⬅️")
 PROMOTE = Button("Назначить Админа", "success", CONFIRM_EMOJI_ID, "Назначить Админа👤")
-DEMOTE = Button("Снять Админа", "danger", CANCEL_EMOJI_ID, "Снять Админа👋")
+DEMOTE = Button("Снять Админа", "danger", DISLIKE_EMOJI_ID, "Снять Админа👋")
 CHANGE_NICKNAME = Button("Сменить ник юзеру", "primary", SETTINGS_EMOJI_ID, "Сменить ник юзеру🖋")
 
 

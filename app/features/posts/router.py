@@ -5,12 +5,13 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.types import Message
+from asyncpg import PostgresError
 from redis.exceptions import RedisError
 
 from app.core import Settings, reply_keyboard
 from app.features.accounts import CANCEL, HELP, RECOGNITION, Account, main_keyboard
 
-from .formatting import compose_text, extract_reply, utf16_length, with_sender_id
+from .formatting import compose_text, extract_reply, utf16_length
 from .schemas import CATEGORIES, PostCategory, PostDraft
 from .service import PostService
 
@@ -64,10 +65,8 @@ async def send_audio(message: Message, state: FSMContext, bot: Bot, account: Acc
 		return
 
 	try:
-		await posts.publish_media(
-			bot, account, message.chat.id, message.message_id, caption, entities, category, reply_id
-		)
-	except TelegramAPIError:
+		await posts.publish_audio(bot, message, account, caption, entities, category, reply_id)
+	except (TelegramAPIError, PostgresError):
 		logger.exception("Could not publish audio from Telegram user %s", account.id)
 		if not account.role.is_admin:
 			try:
@@ -77,18 +76,6 @@ async def send_audio(message: Message, state: FSMContext, bot: Bot, account: Acc
 
 		await message.answer("Не удалось опубликовать аудио. Попробуйте позже")
 		return
-
-	caption_preview, preview_entities = with_sender_id("", None, account.id)
-	try:
-		await bot.copy_message(
-			posts.settings.admin_group_id,
-			message.chat.id,
-			message.message_id,
-			caption=caption_preview,
-			caption_entities=preview_entities,
-		)
-	except TelegramAPIError:
-		logger.exception("Could not send audio copy for Telegram user %s", account.id)
 
 	if category != PostCategory.GOSSIP:
 		await state.clear()

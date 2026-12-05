@@ -1,4 +1,4 @@
-from asyncpg import Pool
+from asyncpg import Connection, Pool
 
 from app.features.accounts import Role
 
@@ -14,20 +14,22 @@ class AdminRepository:
 		rows = await self.pool.fetch("SELECT user_id FROM banned ORDER BY user_id")
 		return [row["user_id"] for row in rows]
 
-	async def ban(self, user_id: int) -> bool:
-		return bool(
-			await self.pool.fetchval(
-				"""
-				WITH target AS (
-					SELECT telegram_id FROM users WHERE telegram_id = $1 AND role_id = 3 FOR UPDATE
-				)
+	async def ban(self, user_id: int, connection: Connection | None = None, *, allow_existing: bool = False) -> bool:
+		database = connection or self.pool
+		return await database.fetchval(
+			"""
+			WITH target AS (
+				SELECT telegram_id FROM users WHERE telegram_id = $1 AND role_id = 3 FOR UPDATE
+			), added AS (
 				INSERT INTO banned (user_id, banned_at)
 				SELECT telegram_id, now() FROM target
 				ON CONFLICT (user_id) DO NOTHING
 				RETURNING user_id
-				""",
-				user_id,
 			)
+			SELECT EXISTS (SELECT 1 FROM added) OR ($2 AND EXISTS (SELECT 1 FROM target))
+			""",
+			user_id,
+			allow_existing,
 		)
 
 	async def unban(self, user_id: int) -> bool:

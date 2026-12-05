@@ -1,5 +1,6 @@
 from app.features.accounts import Role, main_keyboard
 from app.features.accounts.texts import rules_message
+from app.features.admin.keyboard import advanced_keyboard
 from app.features.moderation.keyboard import moderation_keyboard
 from app.features.moderation.schemas import MediaDecision
 
@@ -27,3 +28,5 @@ def test_moderation_buttons_keep_callback_data_with_premium_icons():
 		MediaDecision(submission_id=42, approve=False),
 		MediaDecision(submission_id=42, approve=True),
 	]
+	demote = advanced_keyboard(Role.SUPERADMIN, premium_emoji=True).keyboard[0][0]
+	assert demote.icon_custom_emoji_id == buttons[0].icon_custom_emoji_id

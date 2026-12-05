@@ -55,6 +55,16 @@ ALTER TABLE media_submissions
 CREATE UNIQUE INDEX IF NOT EXISTS media_submissions_author_album
 	ON media_submissions (author_id, source_media_group_id) WHERE source_media_group_id IS NOT NULL;
 
+CREATE TABLE IF NOT EXISTS published_posts (
+	moderation_chat_id BIGINT NOT NULL,
+	moderation_message_id BIGINT NOT NULL,
+	author_id BIGINT NOT NULL REFERENCES users (telegram_id),
+	channel_id BIGINT NOT NULL,
+	channel_message_ids BIGINT[] NOT NULL CHECK (cardinality(channel_message_ids) > 0),
+	is_deleted BOOLEAN NOT NULL DEFAULT FALSE,
+	PRIMARY KEY (moderation_chat_id, moderation_message_id)
+);
+
 CREATE TABLE IF NOT EXISTS post_reports (
 	id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
 	reporter_id BIGINT NOT NULL REFERENCES users (telegram_id),
