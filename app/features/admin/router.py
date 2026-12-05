@@ -85,7 +85,7 @@ async def advanced_panel(message: Message, state: FSMContext, account: Account, 
 	)
 
 
-@private_router.message(StateFilter(AdminPanel), F.text == MAIN_MENU.text)
+@private_router.message(StateFilter(AdminPanel), F.text.in_(MAIN_MENU.labels))
 async def leave_panel(message: Message, state: FSMContext, account: Account, settings: Settings) -> None:
 	await state.clear()
 	await message.answer("Главное меню", reply_markup=main_keyboard(account.role, settings.telegram_premium_emoji))

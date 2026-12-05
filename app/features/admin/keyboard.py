@@ -8,7 +8,7 @@ DISABLE = Button("Выключить", "danger", CANCEL_EMOJI_ID, "Выключ�
 BANNED = Button("Забаненные🔒")
 BAN = Button("Забанить", "danger", DISLIKE_EMOJI_ID, "Забанить🔪")
 UNBAN = Button("Разбанить", "success", CONFIRM_EMOJI_ID, "Разбанить🎉")
-MAIN_MENU = Button("В главное меню🔙")
+MAIN_MENU = Button("В главное меню", emoji_id="5816895683256390576", fallback="В главное меню🔙")
 NEXT = Button("Следующая страница➡️", "primary")
 PREVIOUS = Button("Предыдущая страница⬅️")
 PROMOTE = Button("Назначить Админа", "success", CONFIRM_EMOJI_ID, "Назначить Админа👤")
