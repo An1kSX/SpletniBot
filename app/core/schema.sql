@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS users (
 );
 
 CREATE INDEX IF NOT EXISTS users_normalized_nickname ON users (lower(nickname)) WHERE nickname IS NOT NULL;
+CREATE INDEX IF NOT EXISTS users_broadcast_recipients ON users (telegram_id) WHERE role_id = 3;
 
 CREATE TABLE IF NOT EXISTS banned (
 	user_id BIGINT PRIMARY KEY REFERENCES users (telegram_id) ON DELETE CASCADE,

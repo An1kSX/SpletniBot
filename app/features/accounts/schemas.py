@@ -22,3 +22,10 @@ class Account:
 	role: Role
 	accepted_rules: bool
 	is_banned: bool
+
+
+@dataclass(frozen=True, slots=True)
+class CachedMembership:
+	subscribed: bool
+	checked_at: int
+	update_id: int = 0

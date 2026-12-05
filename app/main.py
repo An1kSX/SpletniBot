@@ -1,4 +1,5 @@
 import asyncio
+import sys
 from logging.config import dictConfig
 
 from aiogram import Bot, Dispatcher, F, Router
@@ -8,7 +9,13 @@ from aiogram.fsm.storage.redis import RedisStorage
 from redis.asyncio import Redis
 
 from app.core import Settings, database_pool, initialize_database, logging_config
-from app.features.accounts import AccountAccessMiddleware, AccountRepository, AccountService
+from app.features.accounts import (
+	AccountAccessMiddleware,
+	AccountRepository,
+	AccountService,
+	ChannelMembership,
+	membership_router,
+)
 from app.features.accounts import router as accounts_router
 from app.features.admin import AdminRepository, BroadcastService
 from app.features.admin import group_router as admin_groups
@@ -44,7 +51,7 @@ def create_dispatcher(storage: RedisStorage) -> Dispatcher:
 	groups.callback_query.filter(F.message.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}))
 	groups.include_routers(moderation_groups, reports_group, admin_groups)
 
-	dispatcher.include_routers(private, groups)
+	dispatcher.include_routers(private, groups, membership_router)
 	return dispatcher
 
 
@@ -70,18 +77,27 @@ async def main() -> None:
 		admin = AdminRepository(pool)
 
 		dispatcher = create_dispatcher(storage)
-		await dispatcher.start_polling(
-			bot,
-			close_bot_session=False,
-			settings=settings,
-			accounts=AccountService(accounts, settings),
-			posts=posts,
-			admin=admin,
-			moderation=ModerationService(ModerationRepository(pool), accounts, posts),
-			reports=ReportService(ReportRepository(pool), settings),
-			broadcast=BroadcastService(admin, premium_emoji=settings.telegram_premium_emoji),
-		)
+		membership = ChannelMembership(redis, settings.spletni_channel_id)
+		try:
+			await dispatcher.start_polling(
+				bot,
+				close_bot_session=False,
+				settings=settings,
+				accounts=AccountService(accounts, settings, membership),
+				posts=posts,
+				admin=admin,
+				moderation=ModerationService(ModerationRepository(pool), accounts, posts),
+				reports=ReportService(ReportRepository(pool), settings),
+				broadcast=BroadcastService(admin, premium_emoji=settings.telegram_premium_emoji),
+			)
+		finally:
+			await membership.close()
 
 
 if __name__ == "__main__":
-	asyncio.run(main())
+	if sys.platform == "linux":
+		import uvloop
+
+		uvloop.run(main())
+	else:
+		asyncio.run(main())

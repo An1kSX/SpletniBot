@@ -1,37 +1,34 @@
 from aiogram import Bot
-from aiogram.enums import ChatMemberStatus
-from aiogram.exceptions import TelegramAPIError
 from aiogram.types import User
 
 from app.core import Settings
 
+from .membership import ChannelMembership
 from .repository import AccountRepository
 from .schemas import Account, Role
 
 
 class AccountService:
-	def __init__(self, repository: AccountRepository, settings: Settings):
+	def __init__(self, repository: AccountRepository, settings: Settings, membership: ChannelMembership):
 		self.repository = repository
 		self.settings = settings
+		self.membership = membership
 
 	async def access(self, user: User, bot: Bot) -> tuple[Account | None, str]:
-		account = await self.repository.get(user.id)
+		account, working = await self.repository.access_state(user.id)
 		if account and account.is_banned:
 			return None, "Доступ к боту ограничен"
 
 		role = Role.SUPERADMIN if user.id in self.settings.superadmin_ids else Role.USER
 		is_admin = role.is_admin or (account is not None and account.role.is_admin)
-		if not is_admin and not await self.repository.working():
+		if not is_admin and not working:
 			return None, "Бот временно выключен"
 
-		try:
-			member = await bot.get_chat_member(chat_id=self.settings.spletni_channel_id, user_id=user.id)
-		except TelegramAPIError:
+		subscribed = await self.membership.check(bot, user.id)
+		if subscribed is None:
 			return None, "Не удалось проверить подписку. Попробуйте позже"
 
-		if member.status in {ChatMemberStatus.LEFT, ChatMemberStatus.KICKED} or (
-			member.status == ChatMemberStatus.RESTRICTED and not member.is_member
-		):
+		if not subscribed:
 			url = self.settings.spletni_channel_url
 			instruction = "Подпишитесь на канал Сплетен и снова нажмите /start"
 			return None, f"{instruction}\n{url}" if url else instruction

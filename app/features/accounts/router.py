@@ -1,8 +1,8 @@
-from aiogram import F, Router
+from aiogram import Bot, F, Router
 from aiogram.filters import Command, CommandStart, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import CallbackQuery, Message, ReplyKeyboardRemove
+from aiogram.types import CallbackQuery, ChatMemberUpdated, Message, ReplyKeyboardRemove, Update
 
 from app.core import Settings, reply_keyboard
 
@@ -20,6 +20,12 @@ from .service import AccountService
 from .texts import nickname_rules_message, rules_message
 
 router = Router(name="accounts")
+membership_router = Router(name="membership")
+
+
+@membership_router.chat_member()
+async def change_membership(event: ChatMemberUpdated, event_update: Update, bot: Bot, accounts: AccountService) -> None:
+	await accounts.membership.apply_update(bot.id, event_update.update_id, event)
 
 
 class Nickname(StatesGroup):

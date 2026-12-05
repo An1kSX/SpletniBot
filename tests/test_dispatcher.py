@@ -7,11 +7,23 @@ from aiogram import Bot
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.fsm.storage.redis import RedisStorage
 from aiogram.methods import CopyMessage, DeleteMessage, DeleteMessages, EditMessageText, GetChatMember, SendMessage
-from aiogram.types import Audio, CallbackQuery, Chat, ChatMemberMember, Message, MessageId, PhotoSize, Update, User
+from aiogram.types import (
+	Audio,
+	CallbackQuery,
+	Chat,
+	ChatMemberLeft,
+	ChatMemberMember,
+	ChatMemberUpdated,
+	Message,
+	MessageId,
+	PhotoSize,
+	Update,
+	User,
+)
 from fakeredis.aioredis import FakeRedis
 
 from app.core import Settings
-from app.features.accounts import Account, AccountRepository, AccountService, Role
+from app.features.accounts import Account, AccountRepository, AccountService, ChannelMembership, Role
 from app.features.admin import AdminRepository, BroadcastService
 from app.features.moderation import ModerationService
 from app.features.posts import PostAction, PostCategory, PostLimits, PostRepository, PostService
@@ -28,9 +40,11 @@ class TelegramSession(AiohttpSession):
 		self.copies = []
 		self.deleted = []
 		self.edited = []
+		self.membership_checks = 0
 
 	async def make_request(self, bot, method, timeout=None):
 		if isinstance(method, GetChatMember):
+			self.membership_checks += 1
 			return ChatMemberMember(user=self.user)
 		if isinstance(method, SendMessage):
 			self.messages.append(method)
@@ -68,6 +82,7 @@ def test_dispatcher_routes_publication_and_admin_workflows():
 		accounts = AsyncMock(spec=AccountRepository)
 		accounts.get.return_value = account
 		accounts.working.return_value = True
+		accounts.access_state.side_effect = lambda _: (accounts.get.return_value, accounts.working.return_value)
 		post_repo = AsyncMock(spec=PostRepository)
 		post_repo.next_number.return_value = 9
 		admin = AsyncMock(spec=AdminRepository)
@@ -89,7 +104,9 @@ def test_dispatcher_routes_publication_and_admin_workflows():
 
 		async with FakeRedis() as redis, Bot(token=settings.bot_token.get_secret_value(), session=session) as bot:
 			dispatcher = create_dispatcher(RedisStorage(redis))
-			dispatcher["accounts"] = AccountService(accounts, settings)
+			dispatcher["accounts"] = AccountService(
+				accounts, settings, ChannelMembership(redis, settings.spletni_channel_id)
+			)
 			dispatcher["posts"] = PostService(settings, post_repo, PostLimits(redis, bot.id))
 			dispatcher["settings"] = settings
 			dispatcher["broadcast"] = broadcast
@@ -292,5 +309,19 @@ def test_dispatcher_routes_publication_and_admin_workflows():
 			post_repo.link_publication.assert_awaited_with(
 				settings.admin_group_id, 102, user.id, settings.spletni_channel_id, [101]
 			)
+
+			assert "chat_member" in dispatcher.resolve_used_update_types()
+			assert session.membership_checks == 1
+			membership_event = ChatMemberUpdated(
+				chat=Chat(id=settings.spletni_channel_id, type="channel"),
+				from_user=user,
+				date=datetime.now(UTC),
+				old_chat_member=ChatMemberMember(user=user),
+				new_chat_member=ChatMemberLeft(user=user),
+			)
+			await dispatcher.feed_update(bot, Update(update_id=32, chat_member=membership_event))
+			await dispatcher.feed_update(bot, Update(update_id=33, message=message(33, "/start")))
+			assert session.messages[-1].text.startswith("Подпишитесь")
+			assert session.membership_checks == 1
 
 	asyncio.run(scenario())
