@@ -66,7 +66,7 @@ async def show_panel(message: Message, state: FSMContext, accounts: AccountServi
 
 @private_router.message(StateFilter(None), F.text.in_(ADMIN_PANEL.labels))
 @private_router.message(Command("admin"))
-@private_router.message(AdminPanel.advanced, F.text == PREVIOUS.text)
+@private_router.message(AdminPanel.advanced, F.text.in_(PREVIOUS.labels))
 async def open_panel(message: Message, state: FSMContext, account: Account, accounts: AccountService) -> None:
 	if account.role.is_admin:
 		await show_panel(message, state, accounts)
@@ -74,7 +74,7 @@ async def open_panel(message: Message, state: FSMContext, account: Account, acco
 		await message.answer("Панель доступна администраторам")
 
 
-@private_router.message(AdminPanel.main, F.text == NEXT.text)
+@private_router.message(AdminPanel.main, F.text.in_(NEXT.labels))
 async def advanced_panel(message: Message, state: FSMContext, account: Account, settings: Settings) -> None:
 	if not account.role.is_admin:
 		return
