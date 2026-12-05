@@ -160,6 +160,7 @@ def test_dispatcher_routes_publication_and_admin_workflows():
 			assert admin_copy.entities[-1].type == "code"
 			link, actions = admin_copy.reply_markup.inline_keyboard
 			assert link[0].url == f"{settings.reply_url}{channel_id}"
+			assert all(button.style is None for button in actions)
 			assert [button.icon_custom_emoji_id for button in actions] == ["5472248313216510573", "5472395523220579747"]
 			assert [PostAction.unpack(button.callback_data).ban for button in actions] == [False, True]
 			post_repo.link_publication.assert_awaited_once_with(

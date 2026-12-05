@@ -4,8 +4,8 @@ from app.core import DISLIKE_EMOJI_ID, Button
 
 from .schemas import PostAction
 
-DELETE = Button("Удалить", "danger", DISLIKE_EMOJI_ID)
-BAN = Button("Забанить", "danger", "5472395523220579747")
+DELETE = Button("Удалить", emoji_id=DISLIKE_EMOJI_ID)
+BAN = Button("Забанить", emoji_id="5472395523220579747")
 
 
 def publication_keyboard(url: str | None, premium_emoji: bool) -> InlineKeyboardMarkup:
