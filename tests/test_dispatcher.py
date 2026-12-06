@@ -90,7 +90,6 @@ def test_dispatcher_routes_publication_and_admin_workflows():
 		broadcast.announce.return_value = (2, 0)
 		moderation = AsyncMock(spec=ModerationService)
 		moderation.submit.return_value = ""
-		moderation.resolve.return_value = ([], "")
 		moderation.remove_publication.return_value = ""
 		report_repository = AsyncMock(spec=ReportRepository)
 		reports = AsyncMock(spec=ReportService)
@@ -229,14 +228,17 @@ def test_dispatcher_routes_publication_and_admin_workflows():
 			callback = CallbackQuery(
 				id="approve", from_user=user, chat_instance="moderation", message=control, data="media:42:1"
 			)
+			moderation.resolve.return_value = ([201, 202, 203], "")
 			await dispatcher.feed_update(bot, Update(update_id=20, callback_query=callback))
 			moderation.resolve.assert_awaited_once()
-			assert session.deleted == [(discussion.id, 9)]
-
-			moderation.resolve.return_value = ([201, 202, 203], "")
-			reject = callback.model_copy(update={"id": "reject", "data": "media:43:0"})
-			await dispatcher.feed_update(bot, Update(update_id=28, callback_query=reject))
 			assert session.deleted[-3:] == [(settings.admin_group_id, message_id) for message_id in (201, 202, 203)]
+
+			moderation.resolve.return_value = ([204], "")
+			reject = callback.model_copy(
+				update={"id": "reject", "data": "media:43:0", "message": control.model_copy(update={"message_id": 204})}
+			)
+			await dispatcher.feed_update(bot, Update(update_id=28, callback_query=reject))
+			assert session.deleted[-1] == (settings.admin_group_id, 204)
 
 			accounts.get.return_value = replace(account, accepted_rules=True)
 			await dispatcher.feed_update(bot, Update(update_id=21, message=message(21, "/report")))

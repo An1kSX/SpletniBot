@@ -130,49 +130,32 @@ class ModerationService:
 		return ""
 
 	async def resolve(self, bot: Bot, preview_id: int, decision: MediaDecision) -> tuple[list[int], str]:
-		settings = self.posts.settings
 		published_ids = []
 
 		try:
 			async with self.repository.pool.acquire() as connection, connection.transaction():
 				row = await self.repository.lock(connection, decision.submission_id, preview_id)
-				if row is None or row["status"] == "rejected":
+				if row is None:
 					return [], "Медиа уже обработано"
 
-				if not decision.approve:
-					if row["status"] != "pending":
-						return [], "Медиа уже обработано"
-					await self.repository.resolve(connection, decision.submission_id, False)
-					return [*row["moderation_album_ids"], preview_id], ""
+				preview_ids = [*row["moderation_album_ids"], preview_id]
+				if row["status"] != "pending":
+					return preview_ids, "Медиа уже обработано"
 
-				if row["status"] == "pending":
+				if decision.approve:
 					account = await self.accounts.get(row["author_id"], connection)
 					if account is None or account.is_banned:
 						return [], "Публикация недоступна. Отклоните медиа или снимите блокировку"
 
 					published_ids = await self.publish(bot, account, preview_id, row, connection)
-					await self.posts.repository.link_publication(
-						settings.admin_group_id,
-						preview_id,
-						account.id,
-						settings.spletni_channel_id,
-						published_ids,
-						connection,
-					)
-					await self.repository.resolve(connection, decision.submission_id, True)
+
+				await self.repository.resolve(connection, decision.submission_id, decision.approve)
 		except Exception:
 			if published_ids:
-				await self.posts.discard_messages(bot, settings.spletni_channel_id, published_ids)
+				await self.posts.discard_messages(bot, self.posts.settings.spletni_channel_id, published_ids)
 			raise
 
-		try:
-			if not await self.refresh_keyboard(bot, settings.admin_group_id, preview_id):
-				return [], "Медиа уже обработано"
-		except TelegramAPIError:
-			logger.exception("Could not add publication controls to media preview %s", preview_id)
-			return [], "Медиа опубликовано. Нажмите «Опубликовать» ещё раз, чтобы обновить кнопки"
-
-		return [], ""
+		return preview_ids, ""
 
 	async def publish(
 		self, bot: Bot, account: Account, preview_id: int, submission: Record, connection: Connection

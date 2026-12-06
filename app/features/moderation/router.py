@@ -75,18 +75,19 @@ async def moderate_media(
 		await callback.answer("Не удалось обработать медиа. Попробуйте ещё раз", show_alert=True)
 		return
 
+	if preview_ids:
+		try:
+			await bot.delete_messages(message.chat.id, preview_ids)
+		except TelegramAPIError:
+			logger.exception("Could not remove media preview %s", message.message_id)
+			await callback.answer("Решение сохранено. Не удалось убрать предпросмотр", show_alert=True)
+			return
+
 	if error:
 		await callback.answer(error, show_alert=True)
 		return
 
 	await callback.answer("Опубликовано" if callback_data.approve else "Отклонено")
-	if not preview_ids:
-		return
-
-	try:
-		await bot.delete_messages(message.chat.id, preview_ids)
-	except TelegramAPIError:
-		logger.exception("Could not remove media preview %s", message.message_id)
 
 
 @group_router.callback_query(PostAction.filter())

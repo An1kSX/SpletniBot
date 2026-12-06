@@ -36,36 +36,86 @@ def moderation():
 	), connection
 
 
-def test_approving_an_album_retains_its_preview_and_links_every_channel_message(moderation):
-	service, connection = moderation
-	bot = AsyncMock(spec=Bot)
-	bot.send_media_group.return_value = [MessageId(message_id=41), MessageId(message_id=42)]
-	service.accounts.get.return_value = Account(7, "Автор", None, "User", None, Role.USER, True, False)
-	post_repository = service.posts.repository
-	post_repository.lock_publication.return_value = PublishedPost(7, -100123, [41, 42], False)
-	submission = {
+@pytest.fixture
+def submission():
+	return {
 		"author_id": 7,
 		"caption": "Фото",
 		"caption_entities": "[]",
 		"category": "gossip",
 		"reply_message_id": None,
 		"status": "pending",
-		"media_album": '[{"type":"photo","media":"one"},{"type":"photo","media":"two"}]',
+		"media_album": "[]",
+		"moderation_album_ids": [],
 	}
+
+
+@pytest.mark.parametrize("album", [False, True], ids=["single", "album"])
+def test_approving_media_publishes_to_the_main_channel_and_removes_the_preview(moderation, submission, album):
+	service, connection = moderation
+	bot = AsyncMock(spec=Bot)
+	bot.copy_message.return_value = MessageId(message_id=41)
+	bot.send_media_group.return_value = [MessageId(message_id=41), MessageId(message_id=42)]
+	service.accounts.get.return_value = Account(7, "Автор", None, "User", None, Role.USER, True, False)
+	if album:
+		submission["media_album"] = '[{"type":"photo","media":"one"},{"type":"photo","media":"two"}]'
+		submission["moderation_album_ids"] = [48, 49]
+
+	preview_ids = [*submission["moderation_album_ids"], 50]
 	service.repository.lock.side_effect = [submission, {**submission, "status": "approved"}]
 	decision = MediaDecision(submission_id=1, approve=True)
 
 	async def scenario():
-		assert await service.resolve(bot, 50, decision) == ([], "")
-		assert await service.resolve(bot, 50, decision) == ([], "")
+		assert await service.resolve(bot, 50, decision) == (preview_ids, "")
+		assert await service.resolve(bot, 50, decision) == (preview_ids, "Медиа уже обработано")
 
 	asyncio.run(scenario())
-	bot.send_media_group.assert_awaited_once()
-	bot.delete_messages.assert_not_awaited()
-	post_repository.link_publication.assert_awaited_once_with(-100125, 50, 7, -100123, [41, 42], connection)
-	markup = bot.edit_message_reply_markup.await_args.kwargs["reply_markup"]
-	assert markup.inline_keyboard[0][0].url == "https://t.me/c/123/41"
-	assert [button.text for button in markup.inline_keyboard[1]] == ["Удалить", "Забанить"]
+	if album:
+		bot.send_media_group.assert_awaited_once()
+		assert bot.send_media_group.await_args.args[0] == -100123
+		bot.copy_message.assert_not_awaited()
+	else:
+		bot.copy_message.assert_awaited_once()
+		assert bot.copy_message.await_args.args == (-100123, -100125, 50)
+		bot.send_media_group.assert_not_awaited()
+
+	service.repository.resolve.assert_awaited_once_with(connection, 1, True)
+	service.posts.repository.link_publication.assert_not_awaited()
+	bot.send_message.assert_not_awaited()
+	bot.edit_message_reply_markup.assert_not_awaited()
+
+
+def test_rejecting_media_only_removes_its_preview(moderation, submission):
+	service, connection = moderation
+	bot = AsyncMock(spec=Bot)
+	submission["moderation_album_ids"] = [48, 49]
+	service.repository.lock.side_effect = [submission, {**submission, "status": "rejected"}]
+	decision = MediaDecision(submission_id=1, approve=False)
+
+	async def scenario():
+		assert await service.resolve(bot, 50, decision) == ([48, 49, 50], "")
+		assert await service.resolve(bot, 50, decision) == ([48, 49, 50], "Медиа уже обработано")
+
+	asyncio.run(scenario())
+	service.repository.resolve.assert_awaited_once_with(connection, 1, False)
+	bot.send_message.assert_not_awaited()
+	bot.copy_message.assert_not_awaited()
+	bot.send_media_group.assert_not_awaited()
+
+
+def test_failed_approval_discards_the_publication(moderation, submission):
+	service, connection = moderation
+	bot = AsyncMock(spec=Bot)
+	bot.copy_message.return_value = MessageId(message_id=41)
+	service.accounts.get.return_value = Account(7, "Автор", None, "User", None, Role.USER, True, False)
+	service.repository.lock.return_value = submission
+	service.repository.resolve.side_effect = RuntimeError("Could not save decision")
+
+	with pytest.raises(RuntimeError, match="Could not save decision"):
+		asyncio.run(service.resolve(bot, 50, MediaDecision(submission_id=1, approve=True)))
+
+	bot.delete_messages.assert_awaited_once_with(-100123, [41])
+	assert connection.transaction.return_value.__aexit__.await_args.args[0] is RuntimeError
 
 
 def test_delete_preserves_the_preview_and_ban_works_after_delete(moderation):
